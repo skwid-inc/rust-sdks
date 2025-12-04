@@ -28,3 +28,14 @@ impl Stream for AudioStreamKind {
         }
     }
 }
+
+impl AudioStreamKind {
+    /// Drain all buffered audio frames from the stream.
+    /// Returns the number of frames that were dropped.
+    pub fn drain_buffer(&mut self) -> u64 {
+        match self {
+            AudioStreamKind::Native(native_stream) => native_stream.drain_buffer(),
+            AudioStreamKind::Filtered(filtered_stream) => filtered_stream.drain_buffer(),
+        }
+    }
+}

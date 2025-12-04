@@ -1030,6 +1030,19 @@ fn on_set_track_subscription_permissions(
     Ok(ffi_participant.room.set_track_subscription_permissions(server, set_permissions))
 }
 
+/// Drain buffered audio frames from an audio stream
+fn on_drain_audio_stream_buffer(
+    server: &'static FfiServer,
+    request: proto::DrainAudioStreamBufferRequest,
+) -> FfiResult<proto::DrainAudioStreamBufferResponse> {
+    let audio_stream =
+        server.retrieve_handle::<audio_stream::FfiAudioStream>(request.stream_handle)?;
+
+    let frames_dropped = server.async_runtime.block_on(audio_stream.drain_buffer());
+
+    Ok(proto::DrainAudioStreamBufferResponse { frames_dropped })
+}
+
 #[allow(clippy::field_reassign_with_default)] // Avoid uggly format
 pub fn handle_request(
     server: &'static FfiServer,
@@ -1230,6 +1243,11 @@ pub fn handle_request(
             proto::ffi_response::Message::SetTrackSubscriptionPermissions(
                 on_set_track_subscription_permissions(server, request)?,
             )
+        }
+        proto::ffi_request::Message::DrainAudioStreamBuffer(request) => {
+            proto::ffi_response::Message::DrainAudioStreamBuffer(on_drain_audio_stream_buffer(
+                server, request,
+            )?)
         }
     });
 

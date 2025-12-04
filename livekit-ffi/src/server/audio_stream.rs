@@ -32,9 +32,26 @@ pub struct FfiAudioStream {
 
     #[allow(dead_code)]
     self_dropped_tx: oneshot::Sender<()>, // Close the stream on drop
+
+    /// Channel to send drain requests to the audio stream task.
+    /// The sender sends a oneshot::Sender that will receive the number of frames dropped.
+    drain_tx: mpsc::Sender<oneshot::Sender<u64>>,
 }
 
 impl FfiHandle for FfiAudioStream {}
+
+impl FfiAudioStream {
+    /// Drain all buffered audio frames from the stream.
+    /// Returns the number of frames that were dropped.
+    pub async fn drain_buffer(&self) -> u64 {
+        let (response_tx, response_rx) = oneshot::channel();
+        if self.drain_tx.send(response_tx).await.is_err() {
+            // Task is already closed
+            return 0;
+        }
+        response_rx.await.unwrap_or(0)
+    }
+}
 
 impl FfiAudioStream {
     /// Setup a new AudioStream and forward the audio data to the client/the foreign
@@ -90,10 +107,11 @@ impl FfiAudioStream {
 
         let stream_type = new_stream.r#type();
         let handle_id = server.next_id();
+        let (drain_tx, drain_rx) = mpsc::channel::<oneshot::Sender<u64>>(1);
         let audio_stream = match stream_type {
             #[cfg(not(target_arch = "wasm32"))]
             proto::AudioStreamType::AudioStreamNative => {
-                let audio_stream = Self { handle_id, stream_type, self_dropped_tx };
+                let audio_stream = Self { handle_id, stream_type, self_dropped_tx, drain_tx };
                 let sample_rate = new_stream.sample_rate.unwrap_or(48000);
                 let num_channels = new_stream.num_channels.unwrap_or(1);
 
@@ -135,6 +153,7 @@ impl FfiAudioStream {
                     server.watch_handle_dropped(new_stream.track_handle),
                     true,
                     info,
+                    drain_rx,
                 ));
                 server.watch_panic(handle);
                 Ok::<FfiAudioStream, FfiError>(audio_stream)
@@ -156,17 +175,19 @@ impl FfiAudioStream {
         let (self_dropped_tx, self_dropped_rx) = oneshot::channel();
         let handle_id = server.next_id();
         let stream_type = request.r#type();
+        let (drain_tx, drain_rx) = mpsc::channel::<oneshot::Sender<u64>>(1);
 
         let audio_stream = match stream_type {
             #[cfg(not(target_arch = "wasm32"))]
             proto::AudioStreamType::AudioStreamNative => {
-                let audio_stream = Self { handle_id, stream_type, self_dropped_tx };
+                let audio_stream = Self { handle_id, stream_type, self_dropped_tx, drain_tx };
 
                 let handle = server.async_runtime.spawn(Self::participant_audio_stream_task(
                     server,
                     request,
                     handle_id,
                     self_dropped_rx,
+                    drain_rx,
                 ));
                 server.watch_panic(handle);
                 Ok::<FfiAudioStream, FfiError>(audio_stream)
@@ -186,6 +207,7 @@ impl FfiAudioStream {
         request: proto::AudioStreamFromParticipantRequest,
         stream_handle: FfiHandleId,
         mut self_dropped_rx: oneshot::Receiver<()>,
+        mut drain_rx: mpsc::Receiver<oneshot::Sender<u64>>,
     ) {
         let ffi_participant =
             utils::ffi_participant_from_handle(server, request.participant_handle);
@@ -296,6 +318,9 @@ impl FfiAudioStream {
                     AudioStreamKind::Native(native_stream)
                 };
 
+                // Create an inner drain channel for this inner task
+                let (inner_drain_tx, inner_drain_rx) = mpsc::channel::<oneshot::Sender<u64>>(1);
+
                 server.async_runtime.spawn(async move {
                     Self::native_audio_stream_task(
                         server,
@@ -305,17 +330,26 @@ impl FfiAudioStream {
                         handle_dropped_rx,
                         false,
                         info,
+                        inner_drain_rx,
                     )
                     .await;
                     let _ = done_tx.send(());
                 });
-                tokio::select! {
-                    _ = &mut self_dropped_rx => {
-                        let _ = c_tx.send(());
-                        return
-                    }
-                    _ = &mut done_rx => {
-                        continue
+
+                // Wait for either self_dropped, done, or drain requests (forward to inner task)
+                loop {
+                    tokio::select! {
+                        _ = &mut self_dropped_rx => {
+                            let _ = c_tx.send(());
+                            return
+                        }
+                        _ = &mut done_rx => {
+                            break  // Track finished, go to next track
+                        }
+                        Some(response_tx) = drain_rx.recv() => {
+                            // Forward drain request to the inner task
+                            let _ = inner_drain_tx.send(response_tx).await;
+                        }
                     }
                 }
             } else {
@@ -341,6 +375,7 @@ impl FfiAudioStream {
         mut handle_dropped_rx: oneshot::Receiver<()>,
         send_eos: bool,
         mut filter_info: Option<AudioFilterInfo>,
+        mut drain_rx: mpsc::Receiver<oneshot::Sender<u64>>,
     ) {
         loop {
             tokio::select! {
@@ -349,6 +384,11 @@ impl FfiAudioStream {
                 }
                 _ = &mut handle_dropped_rx => {
                     break;
+                }
+                Some(response_tx) = drain_rx.recv() => {
+                    // Drain all buffered frames and respond with count
+                    let dropped = native_stream.drain_buffer();
+                    let _ = response_tx.send(dropped);
                 }
                 frame = native_stream.next() => {
                     let Some(frame) = frame else {

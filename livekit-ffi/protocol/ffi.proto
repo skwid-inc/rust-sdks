@@ -127,6 +127,9 @@ message FfiRequest {
     ApmProcessStreamRequest apm_process_stream = 51;
     ApmProcessReverseStreamRequest apm_process_reverse_stream = 52;
 
+    // AudioStream buffer management (patched - using high ID to avoid upstream conflicts)
+    DrainAudioStreamBufferRequest drain_audio_stream_buffer = 153;
+
     // NEXT_ID: 53
   }
 }
@@ -201,6 +204,9 @@ message FfiResponse {
     NewApmResponse new_apm = 49;
     ApmProcessStreamResponse apm_process_stream = 50;
     ApmProcessReverseStreamResponse apm_process_reverse_stream = 51;
+
+    // AudioStream buffer management (patched - using high ID to avoid upstream conflicts)
+    DrainAudioStreamBufferResponse drain_audio_stream_buffer = 153;
 
     // NEXT_ID: 52
   }

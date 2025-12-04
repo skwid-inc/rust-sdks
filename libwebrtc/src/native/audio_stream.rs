@@ -57,6 +57,18 @@ impl NativeAudioStream {
 
         self.frame_rx.close();
     }
+
+    /// Drain all buffered audio frames from the internal channel.
+    /// Returns the number of frames that were dropped.
+    /// This is useful when the consumer is slow and frames are accumulating.
+    pub fn drain_buffer(&mut self) -> u64 {
+        let mut dropped = 0u64;
+        // Use try_recv to drain without blocking
+        while self.frame_rx.try_recv().is_ok() {
+            dropped += 1;
+        }
+        dropped
+    }
 }
 
 impl Drop for NativeAudioStream {
@@ -85,5 +97,112 @@ impl sys_at::AudioSink for AudioTrackObserver {
             num_channels: nb_channels as u32,
             samples_per_channel: nb_frames as u32,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Helper function that simulates the drain_buffer logic on an unbounded channel.
+    /// This tests the core drain pattern without requiring WebRTC infrastructure.
+    fn drain_channel(rx: &mut mpsc::UnboundedReceiver<AudioFrame<'static>>) -> u64 {
+        let mut dropped = 0u64;
+        while rx.try_recv().is_ok() {
+            dropped += 1;
+        }
+        dropped
+    }
+
+    fn create_test_frame(id: u32) -> AudioFrame<'static> {
+        AudioFrame {
+            data: vec![id as i16; 480].into(),
+            sample_rate: 48000,
+            num_channels: 1,
+            samples_per_channel: 480,
+        }
+    }
+
+    #[test]
+    fn test_drain_buffer_empty_channel() {
+        let (_tx, mut rx) = mpsc::unbounded_channel::<AudioFrame<'static>>();
+        let dropped = drain_channel(&mut rx);
+        assert_eq!(dropped, 0, "Empty channel should return 0 dropped frames");
+    }
+
+    #[test]
+    fn test_drain_buffer_with_frames() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<AudioFrame<'static>>();
+
+        // Send 100 frames to simulate accumulated buffer
+        for i in 0..100 {
+            tx.send(create_test_frame(i)).unwrap();
+        }
+
+        let dropped = drain_channel(&mut rx);
+        assert_eq!(dropped, 100, "Should have drained 100 frames");
+
+        // Channel should now be empty
+        let dropped_after = drain_channel(&mut rx);
+        assert_eq!(dropped_after, 0, "Channel should be empty after drain");
+    }
+
+    #[test]
+    fn test_drain_buffer_partial_consumption() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<AudioFrame<'static>>();
+
+        // Send 50 frames
+        for i in 0..50 {
+            tx.send(create_test_frame(i)).unwrap();
+        }
+
+        // Consume 10 frames normally
+        for _ in 0..10 {
+            rx.try_recv().unwrap();
+        }
+
+        // Drain remaining 40
+        let dropped = drain_channel(&mut rx);
+        assert_eq!(dropped, 40, "Should have drained remaining 40 frames");
+    }
+
+    #[test]
+    fn test_drain_buffer_closed_sender() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<AudioFrame<'static>>();
+
+        // Send some frames
+        for i in 0..10 {
+            tx.send(create_test_frame(i)).unwrap();
+        }
+
+        // Drop sender to close channel
+        drop(tx);
+
+        // Drain should still work
+        let dropped = drain_channel(&mut rx);
+        assert_eq!(dropped, 10, "Should drain frames even after sender is dropped");
+
+        // Subsequent drain should return 0
+        let dropped_after = drain_channel(&mut rx);
+        assert_eq!(dropped_after, 0, "Should return 0 after channel is fully drained");
+    }
+
+    #[test]
+    fn test_drain_buffer_large_accumulation() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<AudioFrame<'static>>();
+
+        // Simulate a slow consumer scenario with 10000 accumulated frames
+        // (at 48kHz with 10ms frames = 100 frames/sec, this is ~100 seconds of audio)
+        const ACCUMULATED_FRAMES: u32 = 10000;
+        for i in 0..ACCUMULATED_FRAMES {
+            tx.send(create_test_frame(i)).unwrap();
+        }
+
+        let dropped = drain_channel(&mut rx);
+        assert_eq!(
+            dropped, ACCUMULATED_FRAMES as u64,
+            "Should handle large accumulation of {} frames",
+            ACCUMULATED_FRAMES
+        );
     }
 }

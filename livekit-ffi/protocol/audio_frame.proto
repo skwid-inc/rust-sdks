@@ -242,6 +242,16 @@ message AudioFrameReceived {
 
 message AudioStreamEOS {}
 
+// Drain buffered audio frames from an AudioStream
+// This clears accumulated frames when the consumer is slow
+message DrainAudioStreamBufferRequest {
+  required uint64 stream_handle = 1;
+}
+
+message DrainAudioStreamBufferResponse {
+  required uint64 frames_dropped = 1;  // Number of frames that were dropped
+}
+
 //
 // AudioSource
 //

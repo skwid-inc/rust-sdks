@@ -51,6 +51,13 @@ pub mod native {
         pub fn close(&mut self) {
             self.handle.close()
         }
+
+        /// Drain all buffered audio frames from the internal channel.
+        /// Returns the number of frames that were dropped.
+        /// This is useful when the consumer is slow and frames are accumulating.
+        pub fn drain_buffer(&mut self) -> u64 {
+            self.handle.drain_buffer()
+        }
     }
 
     impl Stream for NativeAudioStream {

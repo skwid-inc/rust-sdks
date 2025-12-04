@@ -257,6 +257,16 @@ impl AudioFilterAudioStream {
     pub fn update_stream_info(&mut self, info: AudioFilterStreamInfo) {
         self.session.update_stream_info(info);
     }
+
+    /// Drain all buffered audio frames from the stream.
+    /// Returns the number of frames that were dropped.
+    pub fn drain_buffer(&mut self) -> u64 {
+        // Drain the inner NativeAudioStream
+        let dropped = self.inner.drain_buffer();
+        // Also clear the internal buffer
+        self.buffer.clear();
+        dropped
+    }
 }
 
 impl Stream for AudioFilterAudioStream {
