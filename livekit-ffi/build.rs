@@ -41,6 +41,10 @@ fn main() {
         "windows" => {}
         "linux" => {
             println!("cargo:rustc-link-lib=static=webrtc");
+            // Route every socket() call linked into this cdylib (including
+            // static libwebrtc) through __wrap_socket, which refuses AF_INET6
+            // before the syscall is made. See src/no_ipv6.rs.
+            println!("cargo:rustc-link-arg=-Wl,--wrap=socket");
         }
         "android" => {
             webrtc_sys_build::configure_jni_symbols().unwrap();

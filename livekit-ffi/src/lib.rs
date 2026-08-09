@@ -18,6 +18,9 @@ use lazy_static::lazy_static;
 use livekit::prelude::*;
 use thiserror::Error;
 
+#[cfg(target_os = "linux")]
+mod no_ipv6;
+
 mod conversion;
 
 pub mod cabi;
